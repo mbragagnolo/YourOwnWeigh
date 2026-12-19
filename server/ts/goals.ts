@@ -106,6 +106,10 @@ export function parsePlans(stored: string | null): Plans {
   }
 }
 
+export function storedMilestones(plans: Plans, userId: number): Milestone[] {
+  return plans[String(userId)]?.milestones ?? [];
+}
+
 /** Milestones from the Goals form: rows `date_N` plus `<metric>_N`. Rows
  * without a date are ignored; no dated rows at all means "remove the plan". */
 export function planFromForm(get: (name: string) => string): Plan | null {
