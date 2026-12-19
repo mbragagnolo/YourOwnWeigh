@@ -14,6 +14,7 @@ import {
   planFromForm,
   rollingAverage,
   status,
+  storedMilestones,
   targetAt,
   validatePlan,
   type Plan,
@@ -107,6 +108,24 @@ test("plans are validated: order, ranges and two points per measure", () => {
   // Damaged stored entries are dropped, not fatal.
   assert.deepEqual(parsePlans(JSON.stringify({ 1: plan, 2: { milestones: 5 } })), { 1: plan });
   assert.deepEqual(parsePlans("not json"), {});
+});
+
+test("storedMilestones answers the user's stored milestones, or none", () => {
+  const other: Plan = {
+    milestones: [
+      { date: "2025-02-01", targets: { steps: 6000 } },
+      { date: "2025-09-01", targets: { steps: 10000 } },
+    ],
+  };
+  const plans = parsePlans(JSON.stringify({ 1: plan, 2: other }));
+  assert.deepEqual(storedMilestones(plans, 1), plan.milestones);
+  assert.deepEqual(storedMilestones(plans, 2), other.milestones);
+  assert.deepEqual(storedMilestones(plans, 3), []);
+  assert.deepEqual(storedMilestones({}, 1), []);
+  assert.deepEqual(
+    storedMilestones(parsePlans(JSON.stringify({ 1: { milestones: [plan.milestones[0]] } })), 1),
+    [],
+  );
 });
 
 test("the form reads dated rows, sorts them, and an empty form removes the plan", () => {
