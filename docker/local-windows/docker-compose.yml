@@ -32,6 +32,11 @@ services:
       # water, bone, visceral, heart, weather, air. Unset keeps bmi, fat and
       # heart (plus weather when a place is set). Each page shows for about 3 s.
       YOW_WBS13_SCREENS: ${YOW_WBS13_SCREENS:-}
+      # Optional: a closing Body Smart message page of up to three lines per
+      # user. Entries are separated by ";", each "First name: line|line|line";
+      # an entry without a name is for everyone else. Lines hold 15 bytes and
+      # are shown in capitals; {name} is the user's first name.
+      YOW_WBS13_MESSAGE: ${YOW_WBS13_MESSAGE:-}
       # Garmin watch FIT files, copied in by connectors/Garmin/sync_watch.ps1.
       YOW_WATCH_INBOX: /watch-inbox
     volumes:

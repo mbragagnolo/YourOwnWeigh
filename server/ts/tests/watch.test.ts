@@ -7,7 +7,7 @@ import { Encoder, Profile } from "@garmin/fitsdk";
 import { LocalSqlite } from "../sqlite.ts";
 import { handleApp, type AppEnv } from "../app.ts";
 import { importWatchFile, parseWatchFile } from "../watch.ts";
-import { scanWatchInbox } from "../watch_inbox.ts";
+import { scanWatchInbox, watchInbox } from "../watch_inbox.ts";
 
 const N = Profile.MesgNum;
 const FIT_EPOCH = 631065600;
@@ -84,6 +84,9 @@ test("imports are idempotent and a rewritten file only raises the totals", async
     assert.equal(await importWatchFile(db, "Activity/A.fit", activityFile(DAY0 + 18 * 3600), 103), "imported");
     assert.equal(await importWatchFile(db, "Monitor/bad.FIT", new Uint8Array([1, 2, 3]), 104), "failed");
     const one = async (sql: string) => (await db.prepare(sql).first()) as Record<string, any>;
+    // Limited to other watches, a new file is left alone and not recorded.
+    assert.equal(await importWatchFile(db, "Monitor/M2.FIT", monitoringFile(DAY0 + 86400), 105, new Set(["other"])), "unowned");
+    assert.equal((await one("SELECT COUNT(*) AS n FROM watch_files WHERE name='Monitor/M2.FIT'")).n, 0);
     assert.equal((await one("SELECT SUM(steps) AS s FROM watch_steps")).s, 1600 + 600);
     assert.equal((await one("SELECT COUNT(*) AS n FROM watch_samples")).n, 2);
     assert.equal((await one("SELECT value FROM watch_daily WHERE metric='resting_hr'")).value, 53);
@@ -99,7 +102,7 @@ test("imports are idempotent and a rewritten file only raises the totals", async
   }
 });
 
-test("the inbox scan imports nested files, skips staging, and skips unchanged files", async () => {
+test("the inbox scan imports only linked watches' files, skips staging, and skips unchanged files", async () => {
   const dir = mkdtempSync(join(tmpdir(), "yow-inbox-"));
   const store = new LocalSqlite(join(dir, "db.sqlite")),
     db = store.asD1();
@@ -111,19 +114,30 @@ test("the inbox scan imports nested files, skips staging, and skips unchanged fi
     writeFileSync(join(inbox, ".staging", "M2.FIT"), new Uint8Array([9, 9]));
     writeFileSync(join(inbox, "sync.log"), "not fit");
     const seen = new Map<string, string>();
-    assert.deepEqual(await scanWatchInbox(db, inbox, seen), { imported: 1, duplicate: 0, failed: 0 });
-    assert.deepEqual(await scanWatchInbox(db, inbox, seen), { imported: 0, duplicate: 0, failed: 0 });
+    // Nobody owns the watch yet: nothing is imported or recorded.
+    assert.deepEqual(await scanWatchInbox(db, inbox, seen), { imported: 0, duplicate: 0, failed: 0, unowned: 1 });
+    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM watch_steps").first<{ n: number }>())!.n, 0);
+    await db
+      .prepare("INSERT INTO users(id,name,short_name,height_cm,age_years,sex,reference_weight_kg,created_at) VALUES(5,'Sam','SAM',170,30,0,70,1700000000)")
+      .run();
+    await db
+      .prepare("INSERT INTO watch_devices(serial,product,user_id,first_seen_at,last_import_at) VALUES(?,'test',5,1,1)")
+      .bind(String(SERIAL))
+      .run();
+    assert.deepEqual(await scanWatchInbox(db, inbox, seen), { imported: 1, duplicate: 0, failed: 0, unowned: 0 });
+    assert.deepEqual(await scanWatchInbox(db, inbox, seen), { imported: 0, duplicate: 0, failed: 0, unowned: 0 });
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
-
-test("a linked watch feeds resting heart rate and steps into Goals", async () => {
+test("Sync Garmin Data links the watch to the user who synced it and refuses everyone else", async () => {
   const dir = mkdtempSync(join(tmpdir(), "yow-watch-goals-"));
   const store = new LocalSqlite(join(dir, "db.sqlite")),
     db = store.asD1();
-  const env: AppEnv = { DB: db, ALLOW_HTTP_SCALE: true };
+  const inbox = join(dir, "inbox");
+  mkdirSync(join(inbox, "Monitor"), { recursive: true });
+  const env: AppEnv = { DB: db, ALLOW_HTTP_SCALE: true, syncWatch: watchInbox(db, inbox) };
   let cookie = "",
     csrf = "";
   const web = async (path: string, form?: Record<string, string>) => {
@@ -142,19 +156,45 @@ test("a linked watch feeds resting heart rate and steps into Goals", async () =>
     if (r.headers.has("Set-Cookie")) cookie = r.headers.get("Set-Cookie")!.split(";")[0];
     return r;
   };
+  // What the sync script leaves behind after one press of the button (with
+  // the byte-order mark Windows PowerShell may write).
+  const press = (user: number, run: string, extra: Record<string, unknown> = {}) =>
+    writeFileSync(
+      join(inbox, "sync-status.json"),
+      "﻿" + JSON.stringify({ state: "done", user, run, copied: 1, probe: "Monitor/M1.FIT", at: 1, ...extra }),
+    );
+  const sync = async (user: number, run: string) =>
+    (await (await web(`/goals/watch/sync?user=${user}&run=${run}`)).json()) as Record<string, unknown>;
   try {
     csrf = /name="_csrf" value="([a-f0-9]+)"/.exec(await (await web("/setup")).text())![1];
     await web("/setup", { password: "test-password", confirm: "test-password" });
-    await db
-      .prepare("INSERT INTO users(id,name,short_name,height_cm,age_years,sex,reference_weight_kg,created_at) VALUES(17,'Alex','ALX',180,40,0,100,1700000000)")
-      .run();
+    for (const [id, name] of [
+      [17, "Alex"],
+      [18, "Bea"],
+    ])
+      await db
+        .prepare("INSERT INTO users(id,name,short_name,height_cm,age_years,sex,reference_weight_kg,created_at) VALUES(?,?,'X',180,40,0,100,1700000000)")
+        .bind(id, name)
+        .run();
     const today = Math.floor(Date.now() / 1000);
     const yesterday = Math.floor(today / 86400) * 86400 - 86400;
-    await importWatchFile(db, "Monitor/M1.FIT", monitoringFile(yesterday), today);
+    writeFileSync(join(inbox, "Monitor", "M1.FIT"), monitoringFile(yesterday));
 
     let html = await (await web("/goals?user=17")).text();
     csrf = /name="csrf-token" content="([a-f0-9]+)"/.exec(html)![1];
-    assert.match(html, /not linked yet/);
+    assert.match(html, /href="yow-garmin:sync\?user=17"[^>]*>Sync Garmin Data/);
+    assert.match(html, /first sync links the watch to Alex/);
+
+    // Before the script reports, and for someone else's run, the answer is "waiting".
+    assert.deepEqual(await sync(17, "run1"), { state: "waiting" });
+    press(17, "run1", { state: "no-watch" });
+    assert.deepEqual(await sync(17, "run1"), { state: "no-watch" });
+    press(17, "run2");
+    assert.deepEqual(await sync(18, "run2"), { state: "waiting" });
+    assert.deepEqual(await sync(17, "run2"), { state: "done", copied: 1, imported: 1 });
+    // Asking again does no more work.
+    assert.deepEqual(await sync(17, "run2"), { state: "done", copied: 1, imported: 1 });
+
     const iso = (t: number) => new Date(t * 1000).toISOString().slice(0, 10);
     await web("/goals", {
       user: "17",
@@ -165,17 +205,28 @@ test("a linked watch feeds resting heart rate and steps into Goals", async () =>
       resting_hr_bpm_1: "50",
       steps_1: "10000",
     });
-    const linked = await web("/goals/watch", { user: "17", serial: String(SERIAL), link: "1" });
-    assert.equal(linked.status, 303);
-    html = await (await web(linked.headers.get("Location")!)).text();
-    assert.match(html, /Watch linked/);
+    html = await (await web("/goals?user=17")).text();
     assert.match(html, /Unlink/);
     assert.match(html, /Resting Heart Rate[\s\S]*?<p class="goal-value">53 bpm<\/p>/);
     assert.match(html, /Steps[\s\S]*?<p class="goal-value">1800<\/p>/);
 
-    // Another user's link is refused for unknown watches.
-    const bad = await web("/goals/watch", { user: "17", serial: "nope", link: "1" });
+    // Bea syncing Alex's watch is refused, and her page shows none of it.
+    press(18, "run3");
+    assert.deepEqual(await sync(18, "run3"), { state: "refused", owner: "Alex" });
+    assert.doesNotMatch(await (await web("/goals?user=18")).text(), /Unlink/);
+    // Bea cannot unlink it either; Alex can, and then Bea's sync claims it.
+    const bad = await web("/goals/watch/unlink", { user: "18", serial: String(SERIAL) });
     assert.match(await (await web(bad.headers.get("Location")!)).text(), /Unknown user or watch/);
+    const ok = await web("/goals/watch/unlink", { user: "17", serial: String(SERIAL) });
+    assert.match(await (await web(ok.headers.get("Location")!)).text(), /Watch unlinked/);
+    press(18, "run4");
+    assert.deepEqual(await sync(18, "run4"), { state: "done", copied: 1, imported: 0 });
+    assert.match(await (await web("/goals?user=18")).text(), /Unlink/);
+
+    // A probe outside the inbox's folders is never read; bad run tokens are rejected.
+    press(18, "run5", { probe: "../db.sqlite" });
+    assert.equal((await sync(18, "run5")).state, "error");
+    assert.equal((await web("/goals/watch/sync?user=18&run=bad!")).status, 400);
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });

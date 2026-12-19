@@ -365,7 +365,7 @@ test("WBS13 authenticates, receives its local roster every session and stores mi
         "/v2/measure",
         "getlastupdate",
         { objects: "devices" },
-        { devices: [{ screen: 353749227, screencontent: 1 }] },
+        { devices: [{ screen: 1971814584, screencontent: 1 }] },
       ],
       [
         "/v2/feature",

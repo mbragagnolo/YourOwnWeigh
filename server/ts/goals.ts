@@ -266,3 +266,10 @@ export function courseCheck(plan: Plan, data: Record<string, Point[]>, now: numb
 export function nextMilestone(plan: Plan, now: number): Milestone | null {
   return plan.milestones.find((m) => dateTime(m.date)! > now) ?? null;
 }
+
+/** The answer to one "Sync Garmin Data" press, polled by the Goals page. */
+export type WatchSyncResult =
+  | { state: "waiting" | "running" | "no-watch" }
+  | { state: "error"; message: string }
+  | { state: "refused"; owner: number }
+  | { state: "done"; copied: number; imported: number };

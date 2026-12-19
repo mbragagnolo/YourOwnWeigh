@@ -132,14 +132,17 @@ export function parseWatchFile(bytes: Uint8Array): ParsedWatchFile {
   return out;
 }
 
-export type ImportResult = "imported" | "duplicate" | "failed";
+export type ImportResult = "imported" | "duplicate" | "failed" | "unowned";
 
-/** Imports one file; the same bytes are only ever processed once. */
+/** Imports one file; the same bytes are only ever processed once. With
+ * `owned`, a file from any other watch is left alone ("unowned") and not
+ * recorded, so it is imported once its watch is linked to a user. */
 export async function importWatchFile(
   db: D1Database,
   name: string,
   bytes: Uint8Array,
   now: number,
+  owned?: Set<string>,
 ): Promise<ImportResult> {
   const sha = createHash("sha256").update(bytes).digest("hex");
   if (await db.prepare("SELECT 1 AS seen FROM watch_files WHERE sha256=?").bind(sha).first())
@@ -155,6 +158,7 @@ export async function importWatchFile(
     return "failed";
   }
   const serial = parsed.serial ?? "unknown";
+  if (owned && !owned.has(serial)) return "unowned";
   const statements: D1PreparedStatement[] = [
     db
       .prepare(

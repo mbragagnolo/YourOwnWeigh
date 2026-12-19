@@ -64,7 +64,6 @@ function editor(plan: Plan | null, userId: number, csrf: string) {
 
 export type WatchInfo = {
   linked: Row[];
-  unlinked: Row[];
   series: Record<string, Point[]>;
 };
 const productName = (product: string) =>
@@ -72,23 +71,25 @@ const productName = (product: string) =>
     ? "vívoactive 4"
     : product.replace(/([a-z])([A-Z0-9])/g, "$1 $2");
 
-/** Linked watches with their last import, and a link form for new ones. */
-function watchSection(watch: WatchInfo, userId: number, csrf: string, users: Row[]) {
-  if (!watch.linked.length && !watch.unlinked.length) return "";
-  const owner = (id: unknown) => users.find((u) => Number(u.id) === Number(id))?.name;
+/** This user's watches and the sync button. Whose data a watch holds comes
+ * from its link: the first sync links an unlinked watch to this user. */
+function watchSection(watch: WatchInfo, user: Row, csrf: string, sync: boolean) {
+  if (!sync && !watch.linked.length) return "";
+  const userId = Number(user.id);
   const linked = watch.linked
     .map(
       (d) =>
-        `<li><strong>${e(productName(d.product))}</strong> · last import ${timeLabel(d.last_import_at)}<form class="inline" action="/goals/watch" method="post">${hidden(csrf)}<input type="hidden" name="serial" value="${e(d.serial)}"><input type="hidden" name="user" value="${userId}"><input type="hidden" name="link" value="0"><button class="secondary">Unlink</button></form></li>`,
+        `<li><strong>${e(productName(d.product))}</strong> · last import ${timeLabel(d.last_import_at)}<form class="inline" action="/goals/watch/unlink" method="post" data-confirm="Unlink this watch? Its data stays, but it no longer shows for ${e(user.name)} until the watch is synced here again.">${hidden(csrf)}<input type="hidden" name="serial" value="${e(d.serial)}"><input type="hidden" name="user" value="${userId}"><button class="secondary">Unlink</button></form></li>`,
     )
     .join("");
-  const unlinked = watch.unlinked
-    .map(
-      (d) =>
-        `<li><strong>${e(productName(d.product))}</strong>${d.user_id ? ` · linked to ${e(owner(d.user_id) ?? "another user")}` : " · not linked yet"}<form class="inline" action="/goals/watch" method="post">${hidden(csrf)}<input type="hidden" name="serial" value="${e(d.serial)}"><input type="hidden" name="user" value="${userId}"><input type="hidden" name="link" value="1"><button>Link To ${e(owner(userId) ?? "This User")}</button></form></li>`,
-    )
-    .join("");
-  return `<section class="goal-card"><h2>Watch</h2><ul class="watch-list">${linked}${unlinked}</ul><p class="hint">Resting heart rate, steps and VO2 max come from the watch. Plug it into this PC to sync; the scheduled task copies new files within a few minutes.</p></section>`;
+  const list = linked ? `<ul class="watch-list">${linked}</ul>` : "";
+  const button = sync
+    ? `<div class="watch-sync"><a class="button" href="yow-garmin:sync?user=${userId}" data-watch-sync="${userId}">Sync Garmin Data</a><p class="watch-status" role="status" data-watch-status></p></div>`
+    : "";
+  const hint = sync
+    ? `Plug the watch into this PC by USB, then press Sync. ${watch.linked.length ? "" : `The first sync links the watch to ${e(user.name)}. `}A watch linked to someone else is refused.`
+    : "Resting heart rate, steps and VO2 max come from the watch.";
+  return `<section class="goal-card"><h2>Watch</h2>${list}${button}<p class="hint">${hint}</p></section>`;
 }
 
 const PROTOCOL = `<details class="references"><summary>How to weigh in</summary><ul><li>Every morning, after the toilet and before eating or drinking.</li><li>No clothes, dry bare feet, the scale in the same place on a hard floor.</li><li>Never straight after training: impedance readings swing by kilograms.</li><li>Only the first reading of each day counts here, so repeat weigh-ins do not skew the average.</li><li>Weight is judged on its 7-day average, body composition on its 4-week average.</li></ul></details>`;
@@ -104,9 +105,10 @@ export function goalsPage(options: {
   csrf: string;
   timeZone?: string;
   watch?: WatchInfo;
+  watchSync?: boolean;
 }): string {
   const { users, user, rows, plan, range, unit, now, csrf, timeZone } = options;
-  const watch = options.watch ?? { linked: [], unlinked: [], series: {} };
+  const watch = options.watch ?? { linked: [], series: {} };
   const heading = `<section class="page-heading"><div><h1>Goals</h1></div></section>`;
   if (!user) return `${heading}<section><p class="empty">No users have been added yet.</p></section>`;
   const userId = Number(user.id);
@@ -116,7 +118,7 @@ export function goalsPage(options: {
         `<a href="${e(query(Number(u.id), range))}"${Number(u.id) === userId ? ' aria-current="page"' : ""}>${e(u.name)}</a>`,
     )
     .join("")}</nav>`;
-  const watchCard = watchSection(watch, userId, csrf, users);
+  const watchCard = watchSection(watch, user, csrf, Boolean(options.watchSync));
   if (!plan)
     return `${heading}${tabs}${watchCard}<section class="goal-card"><h2>No Plan Yet</h2><p>Set dated milestones for the measures you want to change. Each day, the page compares your smoothed readings with the straight line between milestones, so a single heavy morning never reads as failure.</p>${editor(null, userId, csrf)}</section>${PROTOCOL}`;
 

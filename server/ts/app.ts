@@ -1,6 +1,9 @@
 /** One HTTP application for Cloudflare Workers and the local Node listener. */
 import { namedMetrics, observedMetrics, storedMeasures } from "./metrics.ts";
-import { refreshRecognitionWeight } from "./recognition.ts";
+import {
+  recomputeRecognitionWeight,
+  refreshRecognitionWeight,
+} from "./recognition.ts";
 import { exportBackup, stageBackup, commitBackup } from "./backup.ts";
 import {
   firmwareObservation,
@@ -26,6 +29,7 @@ import {
 import { RANGES, overviewPage, type RangeKey } from "./overview_ui.ts";
 import { GOAL_RANGES, goalsPage, type GoalRangeKey } from "./goals_ui.ts";
 import { dateTime, dayKey, parsePlans, planFromForm } from "./goals.ts";
+import type { WatchSyncResult } from "./goals.ts";
 
 type Row = Record<string, any>;
 type Value = string | number | null;
@@ -40,7 +44,10 @@ export interface AppEnv {
   YOW_BOOTSTRAP_TOKEN?: string;
   captureWithings?: (scale: Row) => Promise<string>;
   lookupFirmwareOffer?: (identity: Row) => Promise<Row>;
+  /** Answers a "Sync Garmin Data" press; unset hides the button. */
+  syncWatch?: (userId: number, run: string) => Promise<WatchSyncResult>;
   /** Place for the Body Smart weather screen; unset disables the forecast. */
+  YOW_WBS13_MESSAGE?: string;
   YOW_WBS13_SCREENS?: string;
   YOW_WEATHER_LATITUDE?: string;
   YOW_WEATHER_LONGITUDE?: string;
@@ -1488,15 +1495,14 @@ async function integratedApi(request: Request, env: AppEnv): Promise<Response> {
   return json({ error: "Not found" }, 404);
 }
 
-/** A user's linked watches, the others, and their daily series. Steps leave
- * out today, which is still counting. */
+/** A user's linked watches and their daily series. Steps leave out today,
+ * which is still counting. */
 async function watchInfo(db: D1Database, userId: number, at: number) {
-  const devices = await rows(
+  const linked = await rows(
     db,
-    "SELECT serial,product,user_id,last_import_at FROM watch_devices ORDER BY first_seen_at",
+    "SELECT serial,product,last_import_at FROM watch_devices WHERE user_id=? ORDER BY first_seen_at",
+    userId,
   );
-  const linked = devices.filter((d) => Number(d.user_id) === userId);
-  const unlinked = devices.filter((d) => Number(d.user_id) !== userId);
   const series: Record<string, Array<{ readingId: number; time: number; value: number }>> = {};
   if (linked.length) {
     const owned = "SELECT serial FROM watch_devices WHERE user_id=?";
@@ -1518,7 +1524,7 @@ async function watchInfo(db: D1Database, userId: number, at: number) {
     ))
       add("steps", r.day, Number(r.steps));
   }
-  return { linked, unlinked, series };
+  return { linked, series };
 }
 export async function handleApp(
   request: Request,
@@ -1789,6 +1795,23 @@ export async function handleApp(
       "/",
     );
   }
+  if (path === "/goals/watch/sync") {
+    const userId = Number(url.searchParams.get("user"));
+    const run = url.searchParams.get("run") ?? "";
+    if (!env.syncWatch) return json({ error: "Not found" }, 404);
+    if (
+      !Number.isInteger(userId) ||
+      !/^[A-Za-z0-9]{1,32}$/.test(run) ||
+      !(await one(db, "SELECT id FROM users WHERE id=?", userId))
+    )
+      return json({ error: "Unknown user" }, 400);
+    const result = await env.syncWatch(userId, run);
+    if (result.state === "refused") {
+      const owner = await one(db, "SELECT name FROM users WHERE id=?", result.owner);
+      return json({ state: "refused", owner: owner?.name ?? "another user" });
+    }
+    return json(result);
+  }
   if (path === "/goals") {
     const users = await rows(
       db,
@@ -1813,6 +1836,7 @@ export async function handleApp(
           : [],
         plan: user ? (plans[String(user.id)] ?? null) : null,
         watch: user ? await watchInfo(db, Number(user.id), now()) : undefined,
+        watchSync: Boolean(env.syncWatch),
         range,
         unit: (await setting(db, "display_weight_unit")) ?? "kg",
         now: now(),
@@ -2235,25 +2259,17 @@ async function browserPost(
       await db.batch([saveSetting(db, "goal_plans", JSON.stringify(plans))]);
       return go(back, plan ? "Plan saved" : "Plan removed");
     }
-    if (path === "/goals/watch") {
+    if (path === "/goals/watch/unlink") {
+      // Linking happens only through a sync with the watch plugged in.
       const userId = formText(form, "user");
       const serial = formText(form, "serial");
       if (
         !/^\d+$/.test(userId) ||
-        !(await one(db, "SELECT id FROM users WHERE id=?", Number(userId))) ||
-        !(await one(db, "SELECT serial FROM watch_devices WHERE serial=?", serial))
+        !(await one(db, "SELECT serial FROM watch_devices WHERE serial=? AND user_id=?", serial, Number(userId)))
       )
         throw new Error("Unknown user or watch");
-      const link = formText(form, "link") === "1";
-      await run(
-        db,
-        link
-          ? "UPDATE watch_devices SET user_id=? WHERE serial=?"
-          : "UPDATE watch_devices SET user_id=NULL WHERE user_id=? AND serial=?",
-        Number(userId),
-        serial,
-      );
-      return go(`/goals?user=${userId}`, link ? "Watch linked" : "Watch unlinked");
+      await run(db, "UPDATE watch_devices SET user_id=NULL WHERE serial=?", serial);
+      return go(`/goals?user=${userId}`, "Watch unlinked");
     }
     if (path === "/preferences") {
       const unit = formText(form, "weight_unit");
@@ -2789,6 +2805,39 @@ async function browserPost(
         throw new Error("Reading is missing or already assigned");
       await queueRosterEdits(db, userId);
       return go("/readings", "Reading assigned");
+    }
+    const readingMove = /^\/readings\/(\d+)\/move$/.exec(path);
+    if (readingMove) {
+      // A weigh-in the scale gave to the wrong person. The whole weigh-in
+      // moves (its other rows share the scale and time), and both users'
+      // recognition weights follow, so the scale stops repeating the mistake.
+      const reading = await one(
+        db,
+        "SELECT id,scale_id,user_id,meastime FROM readings WHERE id=? AND user_id IS NOT NULL",
+        Number(readingMove[1]),
+      );
+      const target = await one(
+        db,
+        "SELECT id,name FROM users WHERE id=?",
+        formInteger(form, "user_id"),
+      );
+      if (!reading) throw new Error("Reading is missing or unassigned");
+      if (!target) throw new Error("Unknown user");
+      const from = Number(reading.user_id),
+        to = Number(target.id);
+      if (from === to) return go("/readings", "Reading already belongs to that user");
+      await db.batch([
+        db
+          .prepare(
+            "UPDATE readings SET user_id=?,attribution='manual' WHERE scale_id=? AND meastime=? AND user_id=?",
+          )
+          .bind(to, reading.scale_id, reading.meastime, from),
+        recomputeRecognitionWeight(db, from),
+        recomputeRecognitionWeight(db, to),
+      ]);
+      await queueRosterEdits(db, from);
+      await queueRosterEdits(db, to);
+      return go("/readings", `Weigh-in moved to ${target.name}`);
     }
     const readingDelete = /^\/readings\/(\d+)\/delete$/.exec(path);
     if (readingDelete) {

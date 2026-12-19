@@ -153,7 +153,12 @@ export function readingsPage(
         (r) =>
           `<tr data-reading-id="${e(r.id)}"><td>${readingTime(r)}</td><td>${metricLabel(r, metric, unit)}</td><td>${r.user_id ? `<a href="/users/${e(r.user_id)}/readings">${e(r.user_name)}</a>` : '<span class="badge warn">Unassigned</span>'}</td><td>${e(r.scale_label)}</td>${metric === 1 ? `<td>${healthSyncStatus(r)}</td>` : ""}<td>${
             r.user_id
-              ? "—"
+              ? users.length > 1
+                ? `<form class="inline-form" action="/readings/${e(r.id)}/move" method="post" data-confirm="Move this weigh-in to the chosen user? Both users' recognition weights are updated.">${hidden(csrf)}<label class="hint">Move To</label><select name="user_id" required><option value="">Choose User</option>${users
+                    .filter((u) => Number(u.id) !== Number(r.user_id))
+                    .map((u) => option(u.id, u.name, ""))
+                    .join("")}</select><button class="secondary">Move</button></form>`
+                : "—"
               : `<div class="actions">${users.length ? `<form class="inline-form" action="/readings/${e(r.id)}/assign" method="post">${hidden(csrf)}<label class="hint">Assign To</label><select name="user_id" required><option value="">Choose User</option>${users.map((u) => option(u.id, u.name, "")).join("")}</select><button>Assign</button></form>` : ""}
       <form action="/readings/${e(r.id)}/delete" method="post" data-confirm="Delete this unassigned reading permanently?">${hidden(csrf)}<button class="danger">Delete</button></form></div>`
           }</td></tr>`,

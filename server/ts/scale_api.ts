@@ -2,6 +2,7 @@
 import { ws30MD5 } from "./ws30_md5.ts";
 import { scaleModel } from "./models.ts";
 import { validateMetricJson } from "./metrics.ts";
+import { messageLines, messagePage } from "./wbs13_pages.ts";
 import {
   forecast,
   wantsAir,
@@ -684,28 +685,7 @@ async function fixture(
       return json({ status: 0, body: scale.model === "WBS05" ? { series: [] } : {} });
     }
     let body: object = endpoint === "summary" ? [] : {};
-    if (endpoint === "screen") {
-      const users = (await roster(env, scale)) as Array<{
-        id: number;
-        cs?: unknown;
-      }>;
-      body = {
-        device: [],
-        user: users.map((u) => ({
-          userid: u.id,
-          // A missing or malformed `cs` (older snapshot, manual edit or
-          // restored backup) falls back to the weight screen instead of
-          // failing every screen request. An explicit empty selection (the
-          // user turned every screen off) is preserved as-is.
-          screens: (screenIds(u.cs) ?? [2]).map((id, i) => ({
-            id,
-            src: 1,
-            embid: id,
-            rk: i + 1,
-          })),
-        })),
-      };
-    }
+    if (endpoint === "screen") body = (await screenList(env, scale)).list;
     await audit(env.DB, scale.id, endpoint, "served").run();
     return json({ status: 0, body });
   }
@@ -1116,28 +1096,81 @@ async function measure(
   return json({ status: 0 });
 }
 
+/** The `/v2/screen` replies: each user's pages in order (`getbydeviceid`),
+ * and what the server-supplied ones show (`getcontentbydeviceid`). */
+async function screenList(
+  env: ScaleEnv,
+  scale: ScaleRow,
+): Promise<{ list: object; content: { user_screens: object[] } }> {
+  const users = (await roster(env, scale)) as Array<{
+    id: number;
+    fn?: string;
+    cs?: unknown;
+  }>;
+  // Body Smart only: a closing three-line message page per user.
+  const message =
+    scale.model === "WBS13" ? env.YOW_WBS13_MESSAGE?.trim() : undefined;
+  const list = {
+    device: [],
+    user: users.map((u) => {
+      // A missing or malformed `cs` (older snapshot, manual edit or
+      // restored backup) falls back to the weight screen instead of
+      // failing every screen request. An explicit empty selection (the
+      // user turned every screen off) is preserved as-is.
+      const screens: object[] = (screenIds(u.cs) ?? [2]).map((id, i) => ({
+        id,
+        src: 1,
+        embid: id,
+        rk: i + 1,
+      }));
+      const page =
+        message && screens.length < 16
+          ? messagePage(
+              u.id,
+              screens.length + 1,
+              messageLines(message, u.fn ?? ""),
+            )
+          : null;
+      if (page) screens.push(page);
+      return { userid: u.id, screens };
+    }),
+  };
+  // The scale asks for page content separately once a list names a page with
+  // `src` above 1. The text already travels in the list, so this is empty.
+  return { list, content: { user_screens: [] } };
+}
+
+/** FNV-1a of a reply, never 0 or 0xFFFFFFFF (the scale's "no value"). */
+function stamp(reply: object): number {
+  const text = JSON.stringify(reply);
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return (hash % 0x7ffffffe) + 1;
+}
+
 /** A version stamp for the roster's screen lists. Over Wi-Fi the WBS13 keeps
  * an existing user's stored screens and ignores a changed session `cs`
  * (`0x08047814`); it refetches `/v2/screen` only when `devices[].screen` or
  * `screencontent` here differs from the pair it cached (`0x0802608A`). The
- * stamp therefore changes exactly when the screen selection does. */
+ * stamps therefore change exactly when the screen replies do. */
 export async function screenUpdate(
   env: ScaleEnv,
   scale: ScaleRow,
 ): Promise<object[]> {
-  let users: Array<{ id?: unknown; cs?: unknown }>;
   try {
-    users = await roster(env, scale);
+    const { list, content } = await screenList(env, scale);
+    return [
+      {
+        screen: stamp(list),
+        screencontent: content.user_screens.length ? stamp(content) : 1,
+      },
+    ];
   } catch {
     return []; // No roster chosen yet: nothing to refresh.
   }
-  let hash = 0x811c9dc5; // FNV-1a over "id:cs;" per user.
-  for (const ch of users.map((u) => `${u.id}:${u.cs};`).join("")) {
-    hash ^= ch.charCodeAt(0);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  // Never 0xFFFFFFFF, the scale's own "no value" default.
-  return [{ screen: (hash % 0x7ffffffe) + 1, screencontent: 1 }];
 }
 
 /** Minimal update/feature replies qualified by the WBS13 HTTP capture. */
@@ -1159,7 +1192,7 @@ async function wbs13Query(
   else if (path === "/v2/feature" && action === "getbydevice")
     body = { device_features: [], user_features: [] };
   else if (path === "/v2/screen" && action === "getcontentbydeviceid")
-    body = { user_screens: [] };
+    body = (await screenList(env, scale)).content;
   else return error(400, "unsupported action");
   await audit(env.DB, scale.id, path, "served").run();
   return json({ status: 0, body });

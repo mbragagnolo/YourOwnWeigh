@@ -22,6 +22,8 @@
  */
 
 export interface WeatherEnv {
+  /** Body Smart closing pages; see messageLines(). Unset shows none. */
+  YOW_WBS13_MESSAGE?: string;
   /** Body Smart result pages, in order; see wbs13Screens(). */
   YOW_WBS13_SCREENS?: string;
   YOW_WEATHER_LATITUDE?: string;

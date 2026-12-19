@@ -79,7 +79,7 @@ test("weatherSeries fills the eight slots with 06:00 and 12:00 under both clock 
 });
 
 // Stamp for user 17 with screens "2,1,3" (no weather).
-const PLAIN_STAMP = 353749227;
+const PLAIN_STAMP = 1971814584;
 
 async function harness(extra: Partial<AppEnv>) {
   clearWeatherCache();

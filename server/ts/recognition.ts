@@ -29,6 +29,32 @@ export function refreshRecognitionWeight(
     .bind(userId, Math.floor(Date.now() / 1000), userId);
 }
 
+/** After a weigh-in moves away from a user, their reference is their newest
+ * remaining weigh-in, even if older than the stored one (which was the moved
+ * weigh-in). No usable reading leaves the reference as it is. */
+export function recomputeRecognitionWeight(
+  db: D1Database,
+  userId: number,
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `WITH latest AS (
+       SELECT ROUND(weight_value * CAST('1e' || weight_unit AS REAL),
+                    MAX(0,-weight_unit)) AS kg, meastime
+       FROM readings
+       WHERE user_id=? AND time_quality='trusted'
+         AND meastime BETWEEN 946684800 AND ?
+         AND weight_unit BETWEEN -12 AND 12
+         AND weight_value * CAST('1e' || weight_unit AS REAL) BETWEEN 2 AND 500
+       ORDER BY meastime DESC, id DESC LIMIT 1
+     )
+     UPDATE users SET (reference_weight_kg,reference_weight_at) =
+       (SELECT kg,meastime FROM latest)
+     WHERE id=? AND EXISTS (SELECT 1 FROM latest)`,
+    )
+    .bind(userId, Math.floor(Date.now() / 1000), userId);
+}
+
 /** Upgrade existing households lazily, including readings assigned before
  * recognition learning was introduced. No usable reading means keep the seed.
  */

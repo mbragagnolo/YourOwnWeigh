@@ -133,3 +133,55 @@ for (const [show, hide] of [["pointerover", "pointerout"], ["focusin", "focusout
     if (dot) hideTip(dot);
   });
 }
+
+// Goals: "Sync Garmin Data" opens the yow-garmin: link (the local sync
+// script), then asks the server how that run went until it has an answer.
+document.querySelectorAll("[data-watch-sync]").forEach((link) => {
+  const status = link.parentElement.querySelector("[data-watch-status]");
+  const say = (text) => {
+    if (status) status.textContent = text;
+  };
+  link.addEventListener("click", (event) => {
+    event.preventDefault();
+    if (link.getAttribute("aria-disabled") === "true") return;
+    const user = link.dataset.watchSync;
+    const bytes = crypto.getRandomValues(new Uint8Array(8));
+    const run = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    link.setAttribute("aria-disabled", "true");
+    say("Starting the sync…");
+    window.location.href = `yow-garmin:sync?user=${user}&run=${run}`;
+    const started = Date.now();
+    const finish = (text, reload) => {
+      say(text);
+      link.removeAttribute("aria-disabled");
+      if (reload) setTimeout(() => window.location.reload(), 1500);
+    };
+    const poll = async () => {
+      let result = { state: "waiting" };
+      try {
+        const response = await fetch(
+          `/goals/watch/sync?user=${encodeURIComponent(user)}&run=${run}`,
+          { headers: { Accept: "application/json" } },
+        );
+        if (response.ok) result = await response.json();
+      } catch {}
+      const waited = Date.now() - started;
+      if (result.state === "done") {
+        if (result.imported)
+          return finish(`Synced: ${result.imported} new or updated file(s).`, true);
+        return finish("Up to date: nothing new on the watch.");
+      }
+      if (result.state === "no-watch")
+        return finish("No Garmin watch found. Plug it in by USB, wait for Windows to show it, and try again.");
+      if (result.state === "refused")
+        return finish(`This watch is linked to ${result.owner}. Nothing was imported here.`);
+      if (result.state === "error") return finish(`Sync failed: ${result.message}`);
+      if (waited > 180000) return finish("The sync did not finish. Try again.");
+      if (result.state === "waiting" && waited > 30000)
+        return finish("The sync helper did not start. Allow the browser to open it, or run connectors/Garmin/install_sync_button.ps1 once on this PC.");
+      say(result.state === "running" ? "Copying from the watch…" : "Starting the sync…");
+      setTimeout(poll, 2000);
+    };
+    setTimeout(poll, 1500);
+  });
+});

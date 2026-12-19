@@ -171,8 +171,13 @@ export function localListener(
       const responseHeaders = new Headers(response.headers);
       if (secure)
         responseHeaders.set("Strict-Transport-Security", "max-age=31536000");
+      // An explicit length keeps Node from chunking the reply: the scales'
+      // HTTP client is only known to cope with chunked framing for replies
+      // that fit one small chunk.
+      const payload = Buffer.from(await response.arrayBuffer());
+      responseHeaders.set("Content-Length", String(payload.length));
       outgoing.writeHead(response.status, Object.fromEntries(responseHeaders));
-      outgoing.end(Buffer.from(await response.arrayBuffer()));
+      outgoing.end(payload);
     } catch (error) {
       console.error(
         "Request failed:",
@@ -243,6 +248,7 @@ export async function startLocal() {
     DB: store.asD1(),
     ALLOW_HTTP_SCALE: true,
     YOW_BOOTSTRAP_TOKEN: bootstrap,
+    YOW_WBS13_MESSAGE: config.YOW_WBS13_MESSAGE,
     YOW_WBS13_SCREENS: config.YOW_WBS13_SCREENS,
     YOW_WEATHER_LATITUDE: config.YOW_WEATHER_LATITUDE,
     YOW_WEATHER_LONGITUDE: config.YOW_WEATHER_LONGITUDE,
@@ -260,9 +266,8 @@ export async function startLocal() {
     : createHttpServer(listener);
   bridge.attach(server, env, secure, allowedHosts, trustProxy);
   // Optional: Garmin watch FIT files copied in by the Windows sync script.
-  const stopWatchInbox = config.YOW_WATCH_INBOX
-    ? watchInbox(env.DB, config.YOW_WATCH_INBOX)
-    : undefined;
+  if (config.YOW_WATCH_INBOX)
+    env.syncWatch = watchInbox(env.DB, config.YOW_WATCH_INBOX);
   server.listen(port, host, () => {
     console.log(`YourOwnWeigh: ${origin.origin}`);
     if (!initialized) console.log(`First-run bootstrap token: ${bootstrap}`);
@@ -286,7 +291,6 @@ export async function startLocal() {
     );
   }
   const close = () => {
-    stopWatchInbox?.();
     server.close();
     scaleServer?.close();
     bridge.sockets.close();

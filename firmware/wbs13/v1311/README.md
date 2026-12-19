@@ -698,6 +698,59 @@ from the roster's screen lists, so the value changes when the selection does.
 A live sync log matched this: one `/v2/screen` request on first contact, none
 afterwards, and no `/v2/weather` request after screen 10 was added to `cs`.
 
+### Custom Pages
+
+Static analysis of stock 1311, with hardware results at the end.
+
+A `/v2/screen` `getbydeviceid` screen entry is `{id, src, embid, start, end,
+rk, images[], cont[]}` (parser root `0x080807EC`). `src` 1 is an embedded
+screen. `src` 2 or 3 is a server-supplied page: the entry is recorded in DBLIB
+item `0x13E` (`{id, userid, start, end, src}`) and placed in the user's list at
+slot `rk - 1`. `start` and `end` are epoch bounds; zero disables each.
+
+- **Images:** `{style, w, h, data}`. `data` is base64 with the URL-safe
+  alphabet (`0x0801ACC0`), decoded into a `0x4B00`-byte buffer, so at most
+  19200 bytes. Size limits per style (`0x08084D5E`): style 2 up to 320x120;
+  styles 3, 4 and 5 up to 72x72. The stored size is `w * ceil(h / 2)` bytes.
+  The blit (`0x0803C2B4`) reads byte `x * ceil(h / 2) + p` for pixels
+  `(x, 2p)` in the low nibble and `(x, 2p + 1)` in the high nibble, and ORs
+  them into the 4-bit framebuffer after filling the area with index 0.
+- **Palette** (`0x08084D3E`, RGB444): 0 `03E`, 1 `0CF`, 2 `0F9`, 3 `F80`,
+  4 `F86`, 5 `042`, 6 `FFF`, 7 `DDD`, 8 `BBB`, 9 `777`, 10 `555`, 11 `222`,
+  12 `111`, 13 `000`, 14 `FE6`, 15 `F00`.
+- **Text:** `cont[]` entries `{style, msg}`; `msg` is a 16-byte field. Text is
+  UTF-8 and drawn in capitals (`0x080164DC`).
+- **Layout:** `0x08014040` checks which image styles (2 to 5) and text styles
+  (1 to 4) exist for the page and picks a template: image 2 + text 3 gives
+  template 2; text 1, 2, 3 gives 4; image 2 + text 2, 3 gives 5; images 3, 4,
+  5 + text 1, 3 gives 9; images 3, 4 + text 1, 3 gives 10; image 3 + text 1, 3
+  gives 11; image 2 alone gives 12. Any other combination shows nothing.
+- **Order of keys:** images and text are filed under the `userid` and `id`
+  read so far, and judged against `end`, when the next image, text or screen
+  begins. Those keys must precede `images` and `cont`.
+- **Content request:** when any user's list holds a page with `src` above 1,
+  the scale then posts `/v2/screen` `action=getcontentbydeviceid`
+  (`0x08048648`, parser root `0x08080594`), expecting
+  `body.user_screens[]{userid, screens[]{id, images[]{style, width, height,
+  data, startdate, enddate}, contents[]{style, msg, startdate, enddate}}}`.
+  Items from this reply are stored under indexes 1 to 15; items from the list
+  reply use index 0. The layout check looks at all sixteen.
+
+Hardware results (patched v103 against the local server):
+
+- A list entry with `images: []` and three `cont` lines (styles 1, 2, 3)
+  shows as a three-line page. The content reply was an empty `user_screens`.
+- Every reply carrying an image was rejected, whether the image was in the
+  list or in the content reply, 96x88 or 15x12, and with either chunked or
+  `Content-Length` framing. The scale then refetches `/v2/screen` on every
+  sync (`0x0802608A` caches the stamp pair only when all fetches succeed) and
+  shows no page. A text-only content reply was never tried on its own, so the
+  content path itself is unconfirmed. Cause not found. One lead: the JSON
+  parser grows its 128-byte token buffer with a single 25602-byte allocation
+  (`0x08051E14`), but the 15x12 image (120 characters) stayed under that.
+
+The server's `YOW_WBS13_MESSAGE` page is the text-only three-line form.
+
 ### Weather Screen
 
 Static analysis of stock 1311. A v103 unit showed the weather page after the

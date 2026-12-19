@@ -7,33 +7,44 @@ device store the same files.
 
 ## How it works
 
-1. `sync_watch.ps1` finds the watch over USB and copies new files from
+1. On the **Goals** page, choose the user and press **Sync Garmin Data**. The
+   button opens a `yow-garmin:` link, which runs `sync_watch.ps1` once.
+2. The script finds the watch over USB and copies new files from
    `GARMIN\Monitor`, `Metrics`, `Activity` and `Sleep` into the watch inbox.
-   It never changes anything on the watch.
-2. The server reads the inbox (`YOW_WATCH_INBOX`) every minute and imports each
-   file once. Imports are idempotent: today's monitoring file grows all day and
-   is simply imported again.
-3. On the **Goals** page, link the watch to a user. Resting heart rate, steps
-   and VO2 max then appear next to the scale's measures and can have targets.
+   It never changes anything on the watch, and it exits when done: nothing
+   runs in the background.
+3. The server (`YOW_WATCH_INBOX`) works out which watch it was from the serial
+   number in its files, and imports. The page shows the result and reloads.
 
-The inbox is also the archive: the watch deletes its own files after a few
-weeks, while the inbox keeps them, so the database can be rebuilt from it.
-Watch data is not part of household backups.
+Whose data it is comes from the watch, not from who pressed the button:
+
+- The first sync links an unlinked watch to the user who pressed it.
+- A watch linked to another user is refused, and nothing is imported for the
+  user who pressed.
+- Only files of linked watches are ever imported. **Unlink** on the owner's
+  Goals page releases a watch, and its next sync links it again.
+
+Imports are idempotent: today's monitoring file grows all day and is simply
+imported again. The inbox is also the archive: the watch deletes its own files
+after a few weeks, while the inbox keeps them, so the database can be rebuilt
+from it. Watch data is not part of household backups.
 
 ## Setup (Windows, local Docker)
 
 The local compose file already mounts `docker/local-windows/watch-inbox`. Then,
-in PowerShell from the repository root:
+once, in PowerShell from the repository root:
 
 ```powershell
-.\connectors\Garmin\install_sync_task.ps1
+.\connectors\Garmin\install_sync_button.ps1
 ```
 
-This registers a task that checks for the watch every 3 minutes while you are
-signed in, without opening a window. Plug the watch in and the data arrives on
-the dashboard within a few minutes. To sync by hand instead, run
-`.\connectors\Garmin\sync_watch.ps1`. Remove the task with
-`install_sync_task.ps1 -Remove`. The script logs to `watch-inbox\sync.log`.
+This registers the `yow-garmin:` link for your Windows account (no admin
+rights). The first time the button is pressed, the browser asks to open it;
+tick "always allow" to skip the question next time. Remove the link with
+`install_sync_button.ps1 -Remove`. The script can also be run by hand,
+`.\connectors\Garmin\sync_watch.ps1`, which copies files but links nothing.
+It logs to `watch-inbox\sync.log` and writes its result to
+`watch-inbox\sync-status.json`.
 
 ## Notes
 

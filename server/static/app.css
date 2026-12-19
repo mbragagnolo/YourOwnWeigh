@@ -1330,3 +1330,17 @@ details.goal-card summary {
   display: inline;
   margin: 0;
 }
+.watch-sync {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  margin: 0.75rem 0 0.25rem;
+}
+.watch-sync .button[aria-disabled="true"] {
+  opacity: 0.6;
+  pointer-events: none;
+}
+.watch-status {
+  margin: 0;
+}
