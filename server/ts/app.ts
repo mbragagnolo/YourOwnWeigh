@@ -28,7 +28,13 @@ import {
 } from "./ui.ts";
 import { RANGES, overviewPage, type RangeKey } from "./overview_ui.ts";
 import { GOAL_RANGES, goalsPage, type GoalRangeKey } from "./goals_ui.ts";
-import { dateTime, dayKey, parsePlans, planFromForm } from "./goals.ts";
+import {
+  dateTime,
+  dayKey,
+  parsePlans,
+  planFromForm,
+  storedMilestones,
+} from "./goals.ts";
 import type { WatchSyncResult } from "./goals.ts";
 
 type Row = Record<string, any>;
@@ -958,6 +964,21 @@ async function resolveApiUser(
     );
   return matches[0] ?? json({ error: "Unknown user" }, 404);
 }
+async function goalsApi(
+  db: D1Database,
+  request: Request,
+  userRef: string,
+): Promise<Response> {
+  if (!(await readingsAuthorized(db, request))) return readingsUnauthorized();
+  const user = await resolveApiUser(db, userRef);
+  if (user instanceof Response) return user;
+  return json({
+    milestones: storedMilestones(
+      parsePlans(await setting(db, "goal_plans")),
+      user.id,
+    ),
+  });
+}
 async function readingsApi(
   db: D1Database,
   request: Request,
@@ -1586,6 +1607,8 @@ export async function handleApp(
   );
   if (api && method === "GET")
     return readingsApi(db, request, url, api[1], api[2] === "readings");
+  const goals = /^\/api\/users\/(\d+|[A-Za-z]{3})\/goals$/.exec(path);
+  if (goals && method === "GET") return goalsApi(db, request, goals[1]);
   const healthSync =
     /^\/api\/users\/(\d+|[A-Za-z]{3})\/health-sync\/(next|ack)$/.exec(path);
   if (
