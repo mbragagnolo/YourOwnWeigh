@@ -1,0 +1,16 @@
+{
+  "test": ["node", "--experimental-strip-types", "--test", "server/ts/tests/*.test.ts"],
+  "install": false,
+  "skips": "fail",
+  "lint": [
+    ["/node_modules/.bin/tsc", "--project", "tsconfig.server.json", "--noEmit"],
+    ["/node_modules/.bin/tsc", "--project", "tsconfig.worker.json", "--noEmit"]
+  ],
+  "protected": [
+    "package.json",
+    "package-lock.json",
+    ".github/**",
+    "docker/**",
+    "firmware/**"
+  ]
+}
